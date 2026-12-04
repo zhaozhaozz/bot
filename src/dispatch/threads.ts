@@ -91,6 +91,9 @@ export function threadKey(store: Store, event: Record<string, any>): string {
   if (event.source === 'schedule' || event.type === 'schedule.due') {
     return `${repo}:schedule:${String(facts?.schedule_id ?? facts?.occurrence_id ?? event.event_key ?? event.id)}`;
   }
+  if (event.type === 'caretaking.manual') {
+    return `${repo}:caretaking`;
+  }
   return `${repo}:event:${String(event.event_key ?? event.id)}`;
 }
 

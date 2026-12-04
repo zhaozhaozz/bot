@@ -77,6 +77,19 @@ registerEventWork('release.observe', {
         work_name: 'CI 观察', work_prompt: (() => { const m = effectiveManagerPrompt(store, task.repository_id); return m.trim() !== defaultManagerPrompt.trim() ? `${releaseObserveBuiltin.trimEnd()}\n\n${m}` : releaseObserveBuiltin; })(), late_scheduled_runs: lateSchedules } };
   },
   validate(store, task, input) { bound(store, task, input); },
+  describeRun(_store, _task, input) {
+    return {
+      roleLabel: 'CI observation',
+      modeInstructions: 'Investigate the release Actions run in ../context/run.json: that run and attempt are the observation target. Read its failed jobs\' logs with read_job_log and inspect relevant repository code, Issues, pull requests or related runs when helpful. You cannot modify code, tags, Releases, Actions or their status. Finish directly with finish_observation (or delegate focused inspection to a worker role first and then call finish_observation).',
+      workPayload: {
+        release: input.context?.release ?? null,
+        run: input.context?.run ?? null,
+        failed_jobs: input.context?.failed_jobs ?? null,
+      },
+      repairErrorCodes: ['release_observation_invalid', 'agent_output_invalid'],
+      turnLimit: null,
+    };
+  },
   checkResult(_store, _task, input, result) { submittedJobs(input, result); },
   finish(store, task, input, result) {
     const row = bound(store, task, input), jobs = submittedJobs(input, result);

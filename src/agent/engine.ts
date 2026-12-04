@@ -57,6 +57,7 @@ import { maintenancePaused, safeShutdown, type WorkItem } from '../maintenance/s
 // The modules that own active domain event work register it when loaded.
 import '../releases/observe.js';
 import '../releases/notes.js';
+import '../caretaking/index.js';
 
 export { actionableFinding } from '../review/development.js';
 
@@ -514,11 +515,14 @@ export class TaskEngine {
         return;
       }
 
-      // Active domain event adapters (`release.observe`, `release.notes`) execute on the unified Manager team runtime.
+      // Active domain event adapters (`release.observe`, `release.notes`, `caretaking.evaluate`) execute on the unified Manager team runtime.
       const writes = taskPermissions(this.store, task).writes, eventState: Record<string, any> = {};
       const github = new GitHub(this.store, repo, redactor, guard, this.githubUrl);
       github.purpose = 'task';
-      await github.connect(false, undefined, { contents: 'read', actions: 'read', checks: 'read', statuses: 'read', issues: 'write', pull_requests: 'read' });
+      const requestedScopes: Record<string, string> = adapterId === 'caretaking.evaluate'
+        ? { contents: 'read', actions: 'read', checks: 'read', statuses: 'read', issues: 'read', pull_requests: 'read', metadata: 'read' }
+        : { contents: 'read', actions: 'read', checks: 'read', statuses: 'read', issues: 'write', pull_requests: 'read' };
+      await github.connect(false, undefined, requestedScopes);
       let input = taskInput(this.store, task.input), result = task.result ? JSON.parse(task.result) : null;
       const validate = async () => {
         await guard();

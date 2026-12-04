@@ -90,5 +90,55 @@ export function eventTools(kind:string){
     {job_ids:{type:'array',items:{type:'integer'},description:'Ids of the failed jobs of this run that your analysis is about'},advice:{type:'string',description:'Your analysis and suggested next steps'}},['job_ids','advice'])];
   if(kind==='release.notes')return [fn('finish_release_notes','Finish with the release notes: every source id of ../context/sources.json exactly once, grouped under allowed headings. The control plane checks the groups and writes every title and link itself',
     {groups:{type:'array',items:{type:'object',properties:{heading:string,source_ids:{type:'array',items:string}},required:['heading','source_ids'],additionalProperties:false}}},['groups'])];
+  if(kind==='caretaking.evaluate'){
+    const evidenceItem={type:'object',properties:{
+      kind:{type:'string',enum:['file','git_metric','github_issue','github_pr','actions_run','command','doc_link','config']},
+      ref:{type:'string',description:'Concrete repository path, line range, URL, issue/PR reference, workflow path or metric reference.'},
+      note:{type:'string',description:'Concise Simplified Chinese note explaining what this verified evidence shows.'},
+    },required:['kind','ref','note'],additionalProperties:false};
+    const dimensionKey={type:'string',enum:['docs','dx','architecture','testing','ci_delivery','security_hygiene']};
+    return [fn('finish_caretaking_evaluation','Finish the read-only repository overview and caretaking evaluation. Submit all 6 health dimensions with verified evidence, grounded findings with stable fingerprints, and assessments for every active goal. The control plane validates guardrails and deterministically computes levels, deltas, target scores, and overall_score.',{
+      overall_summary:{type:'string',description:'Concise Simplified Chinese summary of current repository health, notable changes since the previous run, and key priorities.'},
+      dimensions:{type:'array',items:{type:'object',properties:{
+        key:dimensionKey,
+        score:{anyOf:[{type:'integer',minimum:0,maximum:100},{type:'null'}],description:'0-100 integer maturity score, or null when evidence is genuinely insufficient (never guess 0).'},
+        summary:{type:'string',description:'Concise Simplified Chinese assessment of this dimension.'},
+        delta_reason:{anyOf:[{type:'string'},{type:'null'}],description:'Simplified Chinese explanation of why this dimension changed or stayed stable relative to the previous run.'},
+        evidence:{type:'array',items:evidenceItem,description:'Verified evidence supporting this score (required when score is non-null).'},
+      },required:['key','score','summary','evidence'],additionalProperties:false}},
+      findings:{type:'array',items:{type:'object',properties:{
+        fingerprint:{type:'string',description:'Stable semantic fingerprint (e.g. testing:hotspot-low-coverage:src/tasks/request.ts). Reuse the exact existing fingerprint from known_findings when referring to the same issue.'},
+        primary_ref:{type:'string',description:'Normalized primary anchor path or repository anchor (e.g. src/tasks/request.ts, .github/workflows/ci.yml, repo:docs).'},
+        dimension:dimensionKey,
+        severity:{type:'string',enum:['low','medium','high']},
+        title:{type:'string',description:'Short Simplified Chinese title of the concrete gap.'},
+        detail:{type:'string',description:'Simplified Chinese explanation of the verified issue and why it matters.'},
+        suggestion:{type:'string',description:'Actionable Simplified Chinese improvement suggestion.'},
+        evidence:{type:'array',items:evidenceItem,description:'At least one verified evidence reference backing this finding.'},
+        escalated:{type:'boolean',description:'Set true only when a previously dismissed or snoozed finding has materially worsened.'},
+        escalation_reason:{anyOf:[{type:'string'},{type:'null'}],description:'Required when escalated is true: Simplified Chinese evidence of material worsening.'},
+      },required:['fingerprint','primary_ref','dimension','severity','title','detail','suggestion','evidence'],additionalProperties:false}},
+      goal_assessments:{type:'array',items:{type:'object',properties:{
+        goal_id:{type:'string',description:'Exact goal id from active_goals in ../context/caretaking_context.json.'},
+        progress_pct:{anyOf:[{type:'integer',minimum:0,maximum:100},{type:'null'}],description:'Estimated completion percentage 0-100, or null if indeterminable.'},
+        health_state:{type:'string',enum:['on_track','at_risk','blocked','achieved']},
+        summary:{type:'string',description:'Concise Simplified Chinese progress summary (<=240 chars ideal).'},
+        completed_items:{type:'array',items:string,description:'Verified completed milestones or merged PRs in Simplified Chinese.'},
+        remaining_gaps:{type:'array',items:string,description:'Concrete remaining gaps or blockers in Simplified Chinese.'},
+        detected_links:{type:'array',items:{type:'object',properties:{
+          object_type:{type:'string',enum:['issue','pr']},
+          object_number:{type:'integer',minimum:1},
+          state:{type:'string',enum:['open','closed','merged']},
+          title:string,
+          relation:{type:'string',description:'Concise Simplified Chinese note describing how this Issue/PR relates to the goal.'},
+        },required:['object_type','object_number','relation'],additionalProperties:false},description:'Semantically related Issues/PRs (never include any link from the goal\'s excluded_links).'},
+      },required:['goal_id','progress_pct','health_state','summary','completed_items','remaining_gaps','detected_links'],additionalProperties:false}},
+      hotspots_30d:{type:'array',items:{type:'object',properties:{
+        path:string,
+        commits:{type:'integer',minimum:1},
+        lines:{type:'integer',minimum:0},
+      },required:['path','commits'],additionalProperties:false},description:'Optional top 30-day high-churn source files measured via local git log/line counts.'},
+    },['overall_summary','dimensions','findings','goal_assessments'])];
+  }
   return [fn('finish_analysis','Finish the internal investigation with what was checked, the likely cause, any uncertainty and next steps',{summary:string},['summary'])];
 }

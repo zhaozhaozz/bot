@@ -14,6 +14,7 @@ import { pruneEventSubscriptions } from '../tasks/event-subscriptions.js';
 import { sweepOrphanChannelResources } from '../channels/media.js';
 import { ChannelInteractiveCards, sweepOrphanChannelCards } from '../channels/cards.js';
 import { pruneExpiredFeedback, sweepOrphanFeedbackFiles } from '../feedback/storage.js';
+import { pruneCaretakingRuns, sweepOrphanCaretakingFiles } from '../caretaking/storage.js';
 import { pruneUnusedSkillSets } from '../roles/skill-store.js';
 import { pruneSyncData } from '../sync/storage.js';
 import { removeDeliveryBody } from './webhook-bodies.js';
@@ -179,6 +180,7 @@ export class RetentionCleanup {
     const channelResources = this.channelResources();
     const channelCards = this.channelCards();
     const feedback = await this.feedback(settings.feedback_days);
+    const caretaking = await this.caretaking(settings.trajectory_days);
     const skillStore = this.skillStore();
     const sync = this.syncData();
     const dispatchFailures={count:0,failed:0};
@@ -242,7 +244,7 @@ export class RetentionCleanup {
       }
     } catch (error) { webhookInbox.failed = 1; this.failure('webhook_inbox', error); }
     if (this.stopped) return {};
-    return this.record({ started_at: started, finished_at: new Date(this.now()).toISOString(), trajectories, deliveries, evidence, channel_resources: channelResources, channel_cards: channelCards, feedback, skill_store: skillStore, sync, commit_checks: commitChecks, event_subscriptions: eventSubscriptions, dispatch_failures:dispatchFailures, dispatch_threads:dispatchThreads, memory_consolidation_runs: memoryConsolidationRuns, project_notes: projectNotes, webhook_inbox: webhookInbox, manager_window: manager, last_error: this.lastError });
+    return this.record({ started_at: started, finished_at: new Date(this.now()).toISOString(), trajectories, deliveries, evidence, channel_resources: channelResources, channel_cards: channelCards, feedback, caretaking, skill_store: skillStore, sync, commit_checks: commitChecks, event_subscriptions: eventSubscriptions, dispatch_failures:dispatchFailures, dispatch_threads:dispatchThreads, memory_consolidation_runs: memoryConsolidationRuns, project_notes: projectNotes, webhook_inbox: webhookInbox, manager_window: manager, last_error: this.lastError });
   }
 
   private async projectNotesHistory(settings: RetentionSettings): Promise<Removed & { versions: number }> {
@@ -414,6 +416,32 @@ export class RetentionCleanup {
       return total;
     } catch (error) {
       this.failure('feedback', error);
+      return { ...total, failed: total.failed + 1 };
+    }
+  }
+
+  private async caretaking(days: number | null): Promise<Removed> {
+    if (!this.store.hasTable('project_caretaking_runs')) return { count: 0, bytes: 0, failed: 0 };
+    const total: Removed = { count: 0, bytes: 0, failed: 0 };
+    try {
+      const before = days !== null ? new Date(this.now() - days * day).toISOString() : null;
+      const batchSize = this.options.batch ?? 200;
+      while (!this.stopped) {
+        const pruned = pruneCaretakingRuns(this.store, { keepLatest: 60, beforeIso: before, batchSize });
+        total.count += pruned.count;
+        total.bytes += pruned.bytes;
+        total.failed += pruned.failed;
+        if (pruned.count < batchSize || pruned.failed > 0) break;
+        await this.pause(this.options.pauseMs ?? 20);
+      }
+      const swept = sweepOrphanCaretakingFiles(this.store, this.now(), 3600_000);
+      total.count += swept.count;
+      total.bytes += swept.bytes;
+      total.failed += swept.failed;
+      if (total.failed) this.failure('caretaking', new Error(`${total.failed} cleanup failure(s)`));
+      return total;
+    } catch (error) {
+      this.failure('caretaking', error);
       return { ...total, failed: total.failed + 1 };
     }
   }

@@ -10,6 +10,7 @@ import { removeBrowserEvidence } from '../browser/evidence.js';
 import { removeProjectSkillStore, resolveSkillStoreRoot } from '../roles/skill-store.js';
 import { deleteConsolidationScope, releaseConsolidationModels } from '../memory/consolidation-storage.js';
 import { deleteProjectSyncData, sweepUnreferencedSyncBlobs } from '../sync/storage.js';
+import { removeProjectCaretakingFiles } from '../caretaking/storage.js';
 import { sshAccess } from './ssh-access.js';
 import { secretAccess } from './secret-access.js';
 
@@ -84,7 +85,9 @@ export function deleteProjectRecords(store: Store, id: string, options: { files?
     ['DELETE FROM public_board_extension_runs WHERE repository_id=?', 1],
     ['DELETE FROM public_board_extension_versions WHERE extension_id IN (SELECT id FROM public_board_extensions WHERE repository_id=?)', 1],
     ['DELETE FROM public_board_extensions WHERE repository_id=?', 1],
-    ['DELETE FROM public_board_settings WHERE repository_id=?', 1], ['DELETE FROM public_board_consents WHERE repository_id=?', 1], ['DELETE FROM public_board_jobs WHERE repository_id=?', 1], ['DELETE FROM installed_repositories WHERE repository_id=?', 1], ['DELETE FROM repositories WHERE id=?', 1]];
+    ['DELETE FROM public_board_settings WHERE repository_id=?', 1], ['DELETE FROM public_board_consents WHERE repository_id=?', 1], ['DELETE FROM public_board_jobs WHERE repository_id=?', 1],
+    ...['project_caretaking_goal_snapshots', 'project_caretaking_goal_links', 'project_caretaking_findings', 'project_caretaking_goals', 'project_caretaking_runs', 'project_caretaking_settings'].map((table): [string, number] => [`DELETE FROM ${table} WHERE repository_id=?`, 1]),
+    ['DELETE FROM installed_repositories WHERE repository_id=?', 1], ['DELETE FROM repositories WHERE id=?', 1]];
   // Clear group bindings pointing at this project's own models before deleting models, bumping revision and auditing just like releaseModel().
   if (store.hasTable('channel_service_bindings') && store.hasTable('models') && store.all('PRAGMA table_info(channel_service_bindings)').some(c => c.name === 'model_id')) {
     const affected = store.all(`SELECT id FROM channel_service_bindings WHERE model_id IN (${models})`, id);
@@ -114,6 +117,7 @@ export function deleteProjectRecords(store: Store, id: string, options: { files?
     store.trajectories.remove({ repository_id: id });
     removeProjectDeliveryBodies(store, id);
     removeBrowserEvidence(store, taskIds);
+    removeProjectCaretakingFiles(store, id);
     sweepUnreferencedSyncBlobs(store);
   }
 }

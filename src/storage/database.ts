@@ -52,6 +52,7 @@ import { worktreeStorage } from '../projects/worktrees.js';
 import { projectToolsStorage } from '../projects/tools.js';
 import { projectSecretsStorage } from '../projects/secrets.js';
 import { feedbackStorage } from '../feedback/storage.js';
+import { caretakingStorage } from '../caretaking/storage.js';
 import { evalStorage } from '../eval/storage.js';
 import { syncStorage } from '../sync/storage.js';
 import { clusterStorage } from '../cluster/storage.js';
@@ -84,6 +85,8 @@ export class Store implements ReadStore {
   readonly channelCardsDir: string;
   // Plaintext gzipped role feedback payloads beside the database (temp dir inside trajectories root for :memory: stores).
   readonly feedbackDir: string;
+  // Immutable versioned repository overview & caretaking JSON snapshots beside the database.
+  readonly caretakingDir: string;
   // Content-addressed file sync staging & read-through cache beside the database (separate from trajectory_blobs refcounting).
   readonly syncBlobsDir: string;
   // Bodies of accepted webhook deliveries, one file each beside the database (#1403; temp dir inside trajectories root for :memory: stores).
@@ -116,6 +119,7 @@ export class Store implements ReadStore {
     this.channelResourcesDir = path === ':memory:' ? join(this.trajectories.root, '.channel-resources') : join(dirname(path), 'channel-resources');
     this.channelCardsDir = path === ':memory:' ? join(this.trajectories.root, '.channel-cards') : join(dirname(path), 'channel-cards');
     this.feedbackDir = path === ':memory:' ? join(this.trajectories.root, '.feedback') : join(dirname(path), 'feedback');
+    this.caretakingDir = path === ':memory:' ? join(this.trajectories.root, '.caretaking') : join(dirname(path), 'caretaking');
     this.syncBlobsDir = path === ':memory:' ? join(this.trajectories.root, '.sync-blobs') : join(dirname(path), 'sync-blobs');
     this.webhookBodiesDir = path === ':memory:' ? join(this.trajectories.root, '.webhook-bodies') : join(dirname(path), 'webhook-bodies');
     this.skillStoreDir = process.env.BOT_SKILL_STORE_DIR?.trim()
@@ -481,6 +485,8 @@ export class Store implements ReadStore {
     projectSecretsStorage(this);
     // Platform-wide append-only role feedback box lightweight index (bodies live in store.feedbackDir).
     feedbackStorage(this);
+    // Repository overview & daily caretaking lightweight indexes (immutable JSON bodies live in store.caretakingDir).
+    caretakingStorage(this);
     // Evaluation task bank for RSI candidates: fixed splits and benchmark-private expected answers.
     evalStorage(this);
     // Unified FileSyncEngine conflict audit & scope revision tracking (#1377).

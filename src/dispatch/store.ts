@@ -105,7 +105,7 @@ export function dispatchRecovery(store: Store, repositoryId: string, eventId: st
 
 export type CreateSpec =
   | { type: 'generic'; input?: Json; delivery?: string | null; key?: string; number?: number; head?: string | null; source_task?: string | null; comment_id?: string | null; update_id?: string | null; requests?: Json[] }
-  | { type: 'event'; kind: string; key: string; sha: string; input: Json; summary: string }
+  | { type: 'event'; kind: string; key: string; sha: string; input: Json; summary: string; taskKind?: string; writes?: string[] }
   | { type: 'request'; key: string; request: string; principal: { principal_id: string; tenant_id: string } | null; file_issues?: boolean };
 
 export interface CreateOption {
@@ -1120,7 +1120,16 @@ function createOptionTask(store: Store, event: Row, option: CreateOption, decisi
   const spec = option.spec, repo = String(event.repository_id);
   if (spec.type === 'generic') return null;
   if (spec.type === 'event') {
-    return String(enqueueEventTask(store, repo, spec.kind, spec.key, spec.sha, { ...(spec.input as any), manager }, spec.summary).id);
+    return String(enqueueEventTask(
+      store,
+      repo,
+      spec.kind,
+      spec.key,
+      spec.sha,
+      { ...(spec.input as any), manager },
+      spec.summary,
+      { ...(spec.taskKind ? { kind: spec.taskKind } : {}), ...(spec.writes !== undefined ? { writes: spec.writes } : {}) },
+    ).id);
   }
   if (spec.type !== 'request') return null;
   const key = `${repo}:task.request:${spec.key}`;

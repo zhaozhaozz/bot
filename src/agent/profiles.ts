@@ -27,7 +27,7 @@ function defaultProfilePermissions(kind: string): WorkPermissions {
   if (kind === 'release.notes') {
     return { workspace: { read: true, write: false, shell: false, notes: false }, github: ['contents', 'issues', 'pull_requests', 'actions', 'checks', 'statuses', 'metadata'], writes: ['release_notes'], agents: true };
   }
-  if (kind === 'release.observe') {
+  if (kind === 'release.observe' || kind === 'caretaking.evaluate') {
     return { workspace: { read: true, write: false, shell: true, notes: true }, github: fullGithubReads, writes: [], agents: true };
   }
   if (kind === 'actions.failures') {
@@ -100,7 +100,7 @@ const modes: Record<string, 'review' | 'publication' | 'reply'> = { 'review.issu
   'workflow.issue': 'reply', 'workflow.pr': 'reply' };
 
 // Work that runs on an event (a release run, release notes, a failed Actions run) instead of an Issue or PR.
-const eventModes: Record<string, 'observation' | 'notes' | 'analysis'> = { 'release.observe': 'observation', 'release.notes': 'notes', 'actions.failures': 'analysis' };
+const eventModes: Record<string, 'observation' | 'notes' | 'analysis'> = { 'release.observe': 'observation', 'release.notes': 'notes', 'actions.failures': 'analysis', 'caretaking.evaluate': 'analysis' };
 export const eventKinds = Object.keys(eventModes);
 
 /** Every work type composes the same runtime: its permissions (open reading, configured writes) choose the tools, its prompt follows the hard limits. */

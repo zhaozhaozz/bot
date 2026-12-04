@@ -17,9 +17,23 @@ export interface EventTarget {
   context: Record<string, unknown>;
 }
 
+export interface EventRunDescription {
+  /** Short English label for the task role in the system prompt, e.g. 'CI observation' or 'repository caretaking evaluation'. */
+  roleLabel: string;
+  /** Adapter-specific English instructions injected into the unified Manager team runtime. */
+  modeInstructions: string;
+  /** Additional adapter-specific fields merged into `event_work` inside the prompt JSON. */
+  workPayload?: Record<string, unknown>;
+  /** TaskError codes that may trigger in-session submission repair via `repairInvalid`. */
+  repairErrorCodes?: string[];
+  /** Explicit turn limit override; null/undefined keeps the run unbounded unless the role budget sets max_turns. */
+  turnLimit?: number | null;
+}
+
 export interface EventWork {
   prepare(store: Store, github: GitHub, task: Row, input: any, redactor: Redactor): Promise<EventTarget>;
   validate(store: Store, task: Row, input: any): void;
+  describeRun?(store: Store, task: Row, input: any): EventRunDescription;
   tools?(store: Store, task: Row, input: any, writes: string[], state: Record<string, any>): PlatformTools;
   checkResult?(store: Store, task: Row, input: any, result: any): void;
   finish(store: Store, task: Row, input: any, result: any, state: Record<string, any>): Promise<any> | any;
@@ -62,7 +76,7 @@ export function enqueueEventTask(
   if (existing) return existing;
   const id = randomId(), now = new Date().toISOString(), kind = options.kind ?? adapterId;
   const payload = kind === 'task.request'
-    ? { ...input, generic: true, event_adapter: adapterId, target: { type: 'commit', ref: sha } }
+    ? { ...input, generic: true, event_adapter: adapterId, ...(sha ? { target: { type: 'commit', ref: sha } } : {}) }
     : input;
   const contract = {
     goal: summary,
@@ -75,7 +89,7 @@ export function enqueueEventTask(
   store.transaction(() => {
     store.run(
       `INSERT INTO tasks(id,repository_id,kind,status,summary,unique_key,input,object_number,head_sha,created_at,updated_at) VALUES(?,?,?,'queued',?,?,?,NULL,?,?,?)`,
-      id, repositoryId, kind, summary, unique, storedInput(store,kind === 'task.request' ? { ...payload, contract } : payload,repositoryId), sha, now, now,
+      id, repositoryId, kind, summary, unique, storedInput(store,kind === 'task.request' ? { ...payload, contract } : payload,repositoryId), sha || null, now, now,
     );
     new TaskRecords(store).contract(id, contract as any);
     if (kind === 'task.request' && options.writes) {

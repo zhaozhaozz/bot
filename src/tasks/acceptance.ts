@@ -67,8 +67,13 @@ export function shouldRunQa(store: Store, task: Row, candidate?: any): boolean {
   const kind = String(task.kind ?? '');
   const hasCode = Boolean(candidate?.artifacts?.some((a: any) => a?.kind === 'code' && !(a.content as any)?.no_changes));
   if (hasCode) return true;
-  if (kind === 'release.observe') return false;
+  if (kind === 'release.observe' || kind === 'caretaking.evaluate') return false;
   if (kind.startsWith('workflow.')) return false;
+  if (kind === 'task.request') {
+    try {
+      if (taskInput(store, task.input)?.event_adapter === 'caretaking.evaluate') return false;
+    } catch { /* ignore */ }
+  }
   if (kind === 'actions.failures') {
     const report = candidate?.artifacts?.find((a: any) => a?.kind === 'report')?.content as any;
     const filesIssue = Boolean(report?.action === 'file_issue' || report?.report_issue || report?.issue || hasExternalTaskWrite(store, String(task.id)));

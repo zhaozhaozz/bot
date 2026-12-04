@@ -92,6 +92,18 @@ registerEventWork('release.notes', {
     const row = store.get('SELECT stage,data FROM project_releases WHERE id=?', input.release_id);
     if (!row || row.stage !== 'preparing_notes' || JSON.parse(row.data).notes_task !== task.id) stop('release_record_changed', 'cancelled', '发行说明已不在等待这次整理。');
   },
+  describeRun(_store, _task, input) {
+    return {
+      roleLabel: 'release notes',
+      modeInstructions: 'Organize the verified changes in ../context/sources.json into release notes by applying the release-notes skill in ../context/release-notes-skill.md and event_work.work_prompt. Inspect pull requests, Issues and code when a source needs more context. Finish directly with finish_release_notes: include every source id from ../context/sources.json exactly once under headings from event_work.headings. The control plane verifies every group and renders titles and links itself.',
+      workPayload: {
+        release: input.context?.release ?? null,
+        headings: input.context?.headings ?? null,
+      },
+      repairErrorCodes: ['release_notes_invalid', 'agent_output_invalid'],
+      turnLimit: null,
+    };
+  },
   checkResult(_store, _task, input, result) { checkGroups(result?.groups, input.sources); },
   finish(_store, _task, input, result) { return { groups: checkGroups(result?.groups, input.sources) }; }
 });

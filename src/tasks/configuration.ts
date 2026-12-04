@@ -130,7 +130,7 @@ function legacyKindWrites(kind: string, input: any): string[] {
   if (kind === 'development.issue' || kind === 'development.pr' || kind === 'task.development') return ['code', 'pull_request'];
   if (kind.startsWith('review.')) return ['reply', 'labels'];
   if (adapter === 'release.notes') return ['release_notes'];
-  if (adapter === 'release.observe') return [];
+  if (adapter === 'release.observe' || adapter === 'caretaking.evaluate') return [];
   if (kind.startsWith('workflow.')) {
     return Array.isArray(input?.manager?.writes) ? (input.manager.writes as string[]).map(String) : ['reply'];
   }
@@ -147,7 +147,7 @@ export function taskPermissions(store: Store, task: Row): TaskPermissions {
   const input = (() => { try { return taskInput(store, task.input); } catch { return {}; } })();
   const kind = String(task.kind ?? 'task.request');
   const adapter = typeof input?.event_adapter === 'string' ? String(input.event_adapter) : kind;
-  const isEventAdapter = ['actions.failures', 'release.notes', 'release.observe'].includes(adapter);
+  const isEventAdapter = ['actions.failures', 'release.notes', 'release.observe', 'caretaking.evaluate'].includes(adapter);
   const isReleaseNotes = adapter === 'release.notes';
 
   if (grantedWrites(store, String(task.id ?? ''))) {

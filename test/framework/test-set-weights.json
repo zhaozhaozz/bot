@@ -29,6 +29,8 @@
   "builtin-skills": 0.136,
   "candidate-participation": 2.415,
   "capability-ceiling": 4.183,
+  "caretaking-engine": 8.0,
+  "caretaking-storage-scoring": 6.8,
   "catalog-paths": 0.385,
   "channel-assistant-computer": 9.623,
   "channel-connection-backoff": 2.439,
