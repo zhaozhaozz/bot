@@ -15,6 +15,7 @@ import {
   createCaretakingGoal,
   deleteCaretakingGoal,
   ensureRunForTask,
+  excludedLinksForGoal,
   getCaretakingGoal,
   getCaretakingRun,
   getCaretakingSettings,
@@ -23,6 +24,7 @@ import {
   listGoalLinks,
   listGoalSnapshots,
   mutateCaretakingGoalLink,
+  normalizeCaretakingObjectRef,
   pruneCaretakingRuns,
   readGoalDefinitionPayload,
   readRunPayload,
@@ -628,4 +630,68 @@ test('commitCaretakingRunSucceeded syncs links/findings, retention preserves pro
   }
   assert.equal(existsSync(join(store.caretakingDir, '101')), false, 'project caretaking directory must be deleted');
   void readFileSync;
+});
+
+test('F3: canonical object_ref normalization handles #N, pr#N, issue#N, and GitHub URLs across pin/exclude/validation', t => {
+  assert.equal(normalizeCaretakingObjectRef('pr', '1562'), '1562');
+  assert.equal(normalizeCaretakingObjectRef('pr', '#1562'), '1562');
+  assert.equal(normalizeCaretakingObjectRef('pr', 'pr#1562'), '1562');
+  assert.equal(normalizeCaretakingObjectRef('pr', 'https://github.com/agent-CI-Infra/bot/pull/1562/files'), '1562');
+  assert.equal(normalizeCaretakingObjectRef('issue', '#42'), '42');
+  assert.equal(normalizeCaretakingObjectRef('issue', 'issue#42'), '42');
+  assert.equal(normalizeCaretakingObjectRef('issue', 'https://github.com/agent-CI-Infra/bot/issues/42#issuecomment-1'), '42');
+  assert.throws(() => normalizeCaretakingObjectRef('issue', 'pr#1562'), err => err.status === 400 && err.code === 'caretaking_goal_link_invalid');
+  assert.throws(() => normalizeCaretakingObjectRef('pr', 'issue#42'), err => err.status === 400 && err.code === 'caretaking_goal_link_invalid');
+  assert.throws(() => normalizeCaretakingObjectRef('pr', 'not-a-number'), err => err.status === 400 && err.code === 'caretaking_goal_link_invalid');
+
+  const { store } = createStoreFixture(t);
+  const { goal } = createCaretakingGoal(store, '101', 'user:1', {
+    kind: 'milestone',
+    title: '规范化目标链接回归测试',
+    pinned_links: [{ object_type: 'issue', object_ref: 'https://github.com/acme/repo/issues/1564' }],
+  });
+  const initialLinks = listGoalLinks(store, '101', goal.id);
+  assert.equal(initialLinks.length, 1);
+  assert.equal(initialLinks[0].object_ref, '1564');
+
+  // Seed an agent_detected link for PR 1562, then exclude using `#1562` -> must delete the SQLite row and block validation leaks.
+  store.run(
+    `INSERT INTO project_caretaking_goal_links(goal_id,repository_id,object_type,object_ref,source,object_state,object_title,relation_note,updated_at)
+     VALUES(?,'101','pr','1562','agent_detected','open','unrelated pr','误挂','2026-12-04T00:00:00Z')`,
+    goal.id,
+  );
+  const excluded = mutateCaretakingGoalLink(store, '101', goal.id, 'user:1', {
+    action: 'exclude',
+    object_type: 'pr',
+    object_ref: '#1562',
+  });
+  assert.equal(excluded.links.some(l => l.object_type === 'pr' && l.object_ref === '1562'), false, '#1562 exclude must remove bare 1562 agent_detected row');
+  assert.equal(excluded.definition.excluded_links[0].object_ref, '1562');
+  assert.equal(excluded.definition.excluded_links[0].object_number, 1562);
+
+  // Guardrail must reject detected_links pr:1562 using excludedLinksForGoal()
+  assert.throws(
+    () => validateCaretakingSubmission(
+      sampleSubmission({
+        goal_assessments: [
+          {
+            goal_id: goal.id,
+            progress_pct: 40,
+            health_state: 'on_track',
+            summary: '测试排除项守卫',
+            completed_items: ['初始化'],
+            remaining_gaps: ['待收口'],
+            detected_links: [{ object_type: 'pr', object_number: 1562, relation: '误挂排除项' }],
+          },
+        ],
+      }),
+      {
+        hasPreviousRun: false,
+        activeGoalIds: [goal.id],
+        goalExcludedLinks: { [goal.id]: excludedLinksForGoal(excluded.definition) },
+        knownFindings: [],
+      },
+    ),
+    err => err.code === 'caretaking_submission_invalid' && /excluded link pr:1562/i.test(err.detail),
+  );
 });

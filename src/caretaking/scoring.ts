@@ -377,7 +377,10 @@ export function validateCaretakingSubmission(
       invalid(`goal_assessments[${goalId}].detected_links must be an array.`);
     }
     const excludedSet = new Set(
-      (ctx.goalExcludedLinks[goalId] ?? []).map(link => `${link.object_type}:${String(link.object_ref)}`),
+      (ctx.goalExcludedLinks[goalId] ?? []).map(link => {
+        const canonical = canonicalizeCaretakingObjectRef(link.object_type, link.object_ref) ?? String(link.object_ref);
+        return `${link.object_type}:${canonical}`;
+      }),
     );
     const seenLinks = new Set<string>();
     const detectedLinks: CaretakingDetectedLink[] = [];
@@ -462,11 +465,48 @@ export function validateCaretakingSubmission(
   };
 }
 
+/**
+ * Canonicalizes a goal link reference so `#1562`, `pr#1562`, `issue#1562`, GitHub Issue/PR URLs, and bare decimal
+ * strings all collapse to the exact same decimal string for `issue`/`pr` links. Returns `null` when invalid.
+ */
+export function canonicalizeCaretakingObjectRef(
+  objectType: string,
+  rawRef: unknown,
+  rawNumber?: unknown,
+): string | null {
+  if (rawNumber !== undefined && rawNumber !== null) {
+    const n = Number(rawNumber);
+    return Number.isSafeInteger(n) && n >= 1 ? String(n) : null;
+  }
+  const trimmed = typeof rawRef === 'string' ? rawRef.trim() : typeof rawRef === 'number' ? String(rawRef).trim() : '';
+  if (!trimmed) return null;
+  if (objectType === 'issue') {
+    const shortMatch = /^(?:(?:issues?)(?:#|\/)|#)?([1-9]\d*)$/i.exec(trimmed);
+    if (shortMatch) return shortMatch[1]!;
+    const urlMatch = /^https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/issues\/([1-9]\d*)(?:[/?#].*)?$/i.exec(trimmed);
+    if (urlMatch) return urlMatch[1]!;
+    return null;
+  }
+  if (objectType === 'pr') {
+    const shortMatch = /^(?:(?:prs?|pulls?)(?:#|\/)|#)?([1-9]\d*)$/i.exec(trimmed);
+    if (shortMatch) return shortMatch[1]!;
+    const urlMatch = /^https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+\/pull\/([1-9]\d*)(?:[/?#].*)?$/i.exec(trimmed);
+    if (urlMatch) return urlMatch[1]!;
+    return null;
+  }
+  return trimmed.length <= 120 ? trimmed : null;
+}
+
 /** Validates an explicit goal excluded_links entry comparison helper. */
 export function excludedLinksForGoal(def: { excluded_links?: readonly CaretakingGoalExcludedLink[] } | null): { object_type: string; object_ref: string }[] {
   if (!def || !Array.isArray(def.excluded_links)) return [];
-  return def.excluded_links.map(link => ({
-    object_type: String(link.object_type),
-    object_ref: String(link.object_ref ?? link.object_number ?? ''),
-  }));
+  return def.excluded_links.map(link => {
+    const objectType = String(link.object_type);
+    const canonical = canonicalizeCaretakingObjectRef(objectType, link.object_ref, link.object_number)
+      ?? String(link.object_ref ?? link.object_number ?? '');
+    return {
+      object_type: objectType,
+      object_ref: canonical,
+    };
+  });
 }

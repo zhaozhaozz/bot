@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../../../../dist/storage/database.js';
-import { Redactor } from '../../../../dist/agent/common.js';
+import { Redactor, TaskError } from '../../../../dist/agent/common.js';
 import { GitHub } from '../../../../dist/github/client.js';
 import { eventWork } from '../../../../dist/tasks/event-adapters.js';
 import { runEventTeam } from '../../../../dist/tasks/event-run.js';
@@ -29,6 +29,7 @@ import {
   listGoalLinks,
   mutateCaretakingGoalLink,
   readRunPayload,
+  saveCaretakingSettings,
   triggerCaretakingEvaluation,
   updateCaretakingFindingState,
 } from '../../../../dist/caretaking/index.js';
@@ -307,17 +308,17 @@ test('caretaking.evaluate prepare -> runEventTeam (unbounded turns past old 24 c
   store.run("INSERT INTO policies(repository_id,model_id,enabled) VALUES('101','m1',1)");
   scriptedRoles(store, '101');
 
-  // Seed active goal with an older pinned PR #150 (needs targeted live refresh -> merged) and an excluded PR #888
+  // Seed active goal with an older pinned PR `pr#150` (canonicalized -> 150, needs targeted live refresh -> merged) and an excluded `#888`
   const { goal } = createCaretakingGoal(store, '101', 'user:1', {
     kind: 'milestone',
     title: '交付仓库概览一期',
     criteria: ['实现后端存储与调度', '实现前端总览'],
-    pinned_links: [{ object_type: 'pr', object_ref: '150', relation_note: '早期基础 PR' }],
+    pinned_links: [{ object_type: 'pr', object_ref: 'pr#150', relation_note: '早期基础 PR' }],
   });
   mutateCaretakingGoalLink(store, '101', goal.id, 'user:1', {
     action: 'exclude',
     object_type: 'pr',
-    object_ref: '888',
+    object_ref: '#888',
   });
   updateCaretakingFindingState(store, '101', 'docs:dismissed-item:docs/legacy.md', 'user:1', {
     state: 'dismissed',
@@ -463,4 +464,127 @@ test('caretaking.evaluate prepare -> runEventTeam (unbounded turns past old 24 c
   const failedRun = getCaretakingRun(store, '101', activeFailRun.id);
   assert.equal(failedRun.status, 'failed');
   assert.match(failedRun.skip_reason, /model_unavailable/);
+});
+
+test('F2 & F4: prepare preserves GitHub rate-limit TaskError without clearing open findings, and honors caretaking settings.enabled=false', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-caretaking-f2f4-'));
+  const store = new Store(join(dir, 'control.sqlite'), Buffer.alloc(32, 9));
+  t.after(async () => {
+    await store.closeAsync();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const baseSha = 'b'.repeat(40);
+  const ghServer = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/user') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 99, login: 'bot-user' }));
+      return;
+    }
+    if (url.pathname === '/repositories/101' || url.pathname === '/repos/fixture/project-101') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 101, full_name: 'fixture/project-101', default_branch: 'main', owner: { id: 10, login: 'fixture' } }));
+      return;
+    }
+    if (url.pathname === '/repos/fixture/project-101/git/ref/heads/main') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ref: 'refs/heads/main', object: { sha: baseSha } }));
+      return;
+    }
+    // Rate-limit all signal endpoints (F2 regression)
+    res.writeHead(403, {
+      'content-type': 'application/json',
+      'x-ratelimit-remaining': '0',
+      'x-ratelimit-reset': String(Math.floor(Date.now() / 1000) + 120),
+    });
+    res.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+  });
+  ghServer.listen(0, '127.0.0.1');
+  await once(ghServer, 'listening');
+  t.after(() => new Promise(resolve => { ghServer.close(resolve); ghServer.closeAllConnections(); }));
+  const ghUrl = `http://127.0.0.1:${ghServer.address().port}`;
+
+  store.run(
+    "INSERT INTO accounts VALUES('a','Fixture','bot_account',NULL,?,'2026-01-01T00:00:00Z')",
+    store.secrets.seal({ token: 'ghp_fixture_token_1234567890' }, 'account:a'),
+  );
+  store.run("INSERT INTO repositories VALUES('101','fixture/project-101','10','a')");
+  store.run("INSERT INTO policies(repository_id,enabled) VALUES('101',1)");
+
+  // Seed an open finding before the rate-limited prepare attempt
+  updateCaretakingFindingState(store, '101', 'testing:keep-open:src/app.ts', 'user:1', {
+    state: 'open',
+    primary_ref: 'src/app.ts',
+    dimension_key: 'testing',
+  });
+
+  const redactor = new Redactor();
+  const repo = store.get("SELECT * FROM repositories WHERE id='101'");
+  const github = new GitHub(store, repo, redactor, async () => {}, ghUrl);
+  await github.connect(false);
+
+  store.run(
+    `INSERT INTO tasks(id,repository_id,kind,status,summary,input,attempt,created_at,updated_at)
+     VALUES('t_rl','101','task.request','running','rate limit test','{}',1,'2026-12-04T00:00:00Z','2026-12-04T00:00:00Z')`,
+  );
+  const rlTask = store.get("SELECT * FROM tasks WHERE id='t_rl'");
+  const adapter = eventWork(CARETAKING_ADAPTER_ID);
+
+  await assert.rejects(
+    () => adapter.prepare(store, github, rlTask, { trigger_source: 'manual' }, redactor),
+    err => err instanceof TaskError && err.code === 'github_rate_limited' && err.state === 'retry_wait',
+    'F2: rate-limit TaskError must propagate as retry_wait instead of degrading into an empty-signal run',
+  );
+  const openAfter = listCaretakingFindingStates(store, '101').find(f => f.fingerprint === 'testing:keep-open:src/app.ts');
+  assert.equal(openAfter.state, 'open', 'open finding must remain untouched after rate-limit failure');
+  adapter.ended(store, rlTask, 'github_rate_limited', 'rate limit');
+
+  // F4: disabling project_caretaking_settings.enabled must block manual triggers, cancel scheduled dispatches, and skip queued runs.
+  saveCaretakingSettings(store, '101', 'user:1', { enabled: false });
+  assert.throws(
+    () => triggerCaretakingEvaluation(store, '101', { source: 'manual', actorId: 'user:1' }),
+    err => err.status === 409 && err.code === 'caretaking_disabled',
+  );
+
+  const management = new ManagementService(store, null);
+  const schedules = new ScheduleService(store, management, null);
+  registerScheduledChecks(schedules);
+  const handler = schedules.handlers.get(scheduledCheck);
+  const schedOut = handler.dispatch(
+    {
+      schedule_id: 'sch_disabled',
+      occurrence_id: 'occ_disabled',
+      run_id: 'srun_disabled',
+      project_id: '101',
+      tenant_id: 'github.com:10',
+      workflow: scheduledCheck,
+      parameters: { mode: 'overview_caretaking' },
+      logical_at: Date.parse('2026-12-04T02:00:00Z'),
+      source: 'schedule',
+      authorization_revision: 1,
+      config: {},
+    },
+    { principal_id: 'svc_1' },
+    () => {},
+  );
+  assert.equal(schedOut.state, 'cancelled');
+  assert.equal(store.get('SELECT count(*) n FROM dispatch_events').n, 0, 'disabled caretaking must not enqueue schedule.due events');
+
+  store.run(
+    `INSERT INTO tasks(id,repository_id,kind,status,summary,input,attempt,created_at,updated_at)
+     VALUES('t_skip','101','task.request','queued','queued before disable','{}',1,'2026-12-04T00:01:00Z','2026-12-04T00:01:00Z')`,
+  );
+  store.run(
+    `INSERT INTO project_caretaking_runs(id,repository_id,task_id,trigger_source,status,created_at)
+     VALUES('cr_skip','101','t_skip','manual','queued','2026-12-04T00:01:00Z')`,
+  );
+  const skipTask = store.get("SELECT * FROM tasks WHERE id='t_skip'");
+  await assert.rejects(
+    () => adapter.prepare(store, github, skipTask, { trigger_source: 'manual' }, redactor),
+    err => err instanceof TaskError && err.code === 'caretaking_disabled' && err.state === 'cancelled',
+  );
+  const skippedRun = getCaretakingRun(store, '101', 'cr_skip');
+  assert.equal(skippedRun.status, 'skipped');
+  assert.equal(skippedRun.skip_reason, 'caretaking_disabled');
 });

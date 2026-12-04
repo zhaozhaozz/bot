@@ -1,7 +1,13 @@
 import type { Store } from '../storage/database.js';
 import type { ScheduleService } from '../schedules/service.js';
 import { recordEvent, type Decision, type DispatchContext } from './store.js';
-import { activeCaretakingTask, CARETAKING_ADAPTER_ID, CARETAKING_MANUAL_EVENT_TYPE } from '../caretaking/dispatch.js';
+import {
+  activeCaretakingTask,
+  CARETAKING_ADAPTER_ID,
+  CARETAKING_MANUAL_EVENT_TYPE,
+  registerCaretakingDispatchHook,
+} from '../caretaking/dispatch.js';
+import { getCaretakingSettings } from '../caretaking/storage.js';
 
 export const scheduledCheck = 'manager.check';
 
@@ -11,6 +17,7 @@ export function scheduleGateOpen(store: Store, projectId: string, _plan?: string
 }
 
 export function registerScheduledChecks(schedules: ScheduleService) {
+  registerCaretakingDispatchHook();
   schedules.register(scheduledCheck, {
     capability: 'tasks.write',
     dispatch(trigger, actor, guard) {
@@ -21,6 +28,10 @@ export function registerScheduledChecks(schedules: ScheduleService) {
       const file_issues = typeof params.file_issues === 'boolean' ? Boolean(params.file_issues) : undefined;
 
       if (mode === 'overview_caretaking') {
+        registerCaretakingDispatchHook();
+        if (!getCaretakingSettings(schedules.store, trigger.project_id).enabled) {
+          return { run_id: trigger.run_id, state: 'cancelled' };
+        }
         // Pure local short transaction: zero remote GitHub requests; deduplicate if an active run is already queued/running.
         const active = activeCaretakingTask(schedules.store, trigger.project_id);
         recordEvent(schedules.store, {

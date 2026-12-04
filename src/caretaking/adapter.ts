@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { Row, Store } from '../storage/database.js';
 import type { GitHub } from '../github/client.js';
-import { stop, type Redactor } from '../agent/common.js';
+import { stop, TaskError, type Redactor } from '../agent/common.js';
 import { randomId } from '../core/security.js';
 import { defaultManagerPrompt, effectiveManagerPrompt } from '../dispatch/settings.js';
 import { registerEventWork } from '../tasks/event-adapters.js';
@@ -63,8 +63,12 @@ function median(values: number[]): number | null {
 
 async function safeGet<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   try {
-    return await fn();
-  } catch {
+    const value = await fn();
+    return value ?? fallback;
+  } catch (error) {
+    // Never swallow GitHub rate-limit (`retry_wait`), permission (`waiting_permission`), or cancellation (`cancelled`)
+    // TaskErrors; only genuine missing resources (404 with allow404=true -> null) or unexpected non-TaskError noise fall back.
+    if (error instanceof TaskError) throw error;
     return fallback;
   }
 }
@@ -92,9 +96,16 @@ function validationContextFromInput(input: any): CaretakingValidationContext {
 }
 
 function assertProjectActive(store: Store, task: Row): void {
-  const policy = store.get('SELECT enabled FROM policies WHERE repository_id=?', task.repository_id);
+  const repositoryId = String(task.repository_id);
+  const policy = store.get('SELECT enabled FROM policies WHERE repository_id=?', repositoryId);
   if (!policy?.enabled) {
-    stop('repository_policy_disabled', 'cancelled', `仓库 ${task.repository_id} 已停用，停止仓库概览评估。`);
+    markCaretakingRunEnded(store, String(task.id), 'skipped', 'repository_policy_disabled');
+    stop('repository_policy_disabled', 'cancelled', `仓库 ${repositoryId} 已停用，停止仓库概览评估。`);
+  }
+  const settings = getCaretakingSettings(store, repositoryId);
+  if (!settings.enabled) {
+    markCaretakingRunEnded(store, String(task.id), 'skipped', 'caretaking_disabled');
+    stop('caretaking_disabled', 'cancelled', `仓库 ${repositoryId} 已关闭日常看护评估，跳过本次评估。`);
   }
 }
 
@@ -589,6 +600,7 @@ registerEventWork(CARETAKING_ADAPTER_ID, {
 
   ended(store: Store, task: Row, code: string, detail?: string) {
     const reason = detail ? `${code}: ${detail}` : code;
-    markCaretakingRunEnded(store, String(task.id), 'failed', reason);
+    const status = code === 'caretaking_disabled' || code === 'repository_policy_disabled' ? 'skipped' : 'failed';
+    markCaretakingRunEnded(store, String(task.id), status, reason);
   },
 });

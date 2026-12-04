@@ -53,6 +53,7 @@ import {
   type CaretakingTriggerSource,
 } from './types.js';
 import {
+  canonicalizeCaretakingObjectRef,
   defaultTargetScores,
   isFindingSuppressed,
   normalizePrimaryRef,
@@ -949,7 +950,10 @@ export function commitCaretakingRunSucceeded(
 
         // Sync agent_detected links while preserving manual/agent_created links and strictly honoring excluded_links.
         const excludedSet = new Set(
-          (options.goalExcludedLinks?.[assessment.goal_id] ?? []).map(link => `${link.object_type}:${String(link.object_ref)}`),
+          (options.goalExcludedLinks?.[assessment.goal_id] ?? []).map(link => {
+            const canonical = canonicalizeCaretakingObjectRef(link.object_type, link.object_ref) ?? String(link.object_ref);
+            return `${link.object_type}:${canonical}`;
+          }),
         );
         const keepRefs = new Set<string>();
         for (const link of assessment.detected_links) {
@@ -1104,10 +1108,13 @@ export function createCaretakingGoal(
   const id = `gl_${randomId()}`;
   const pinnedLinks: CaretakingGoalPinnedLink[] = [];
   if (Array.isArray(input.pinned_links)) {
+    const seenPinned = new Set<string>();
     for (const link of input.pinned_links) {
       if (!linkObjectTypeSet.has(link.object_type)) return fail(400, 'caretaking_goal_link_invalid', 'object_type');
-      const ref = String(link.object_ref ?? '').trim();
-      if (!ref || ref.length > 120) return fail(400, 'caretaking_goal_link_invalid', 'object_ref');
+      const ref = normalizeCaretakingObjectRef(link.object_type, link.object_ref);
+      const pairKey = `${link.object_type}:${ref}`;
+      if (seenPinned.has(pairKey)) continue;
+      seenPinned.add(pairKey);
       const num = /^\d+$/.test(ref) ? Number(ref) : undefined;
       pinnedLinks.push({
         object_type: link.object_type,
@@ -1447,6 +1454,19 @@ export function updateCaretakingGoalStatus(
 }
 
 /** Pins/links or excludes an external object (Issue / PR / Task) on a goal, persisting into versioned JSON & SQLite index. */
+export function normalizeCaretakingObjectRef(
+  objectType: CaretakingLinkObjectType,
+  rawRef: unknown,
+  rawNumber?: unknown,
+): string {
+  if (!linkObjectTypeSet.has(objectType)) return fail(400, 'caretaking_goal_link_invalid', 'object_type');
+  const canonical = canonicalizeCaretakingObjectRef(objectType, rawRef, rawNumber);
+  if (!canonical) {
+    return fail(400, 'caretaking_goal_link_invalid', rawNumber !== undefined && rawNumber !== null ? 'object_number' : 'object_ref');
+  }
+  return canonical;
+}
+
 export function mutateCaretakingGoalLink(
   store: Store,
   repositoryId: string,
@@ -1464,8 +1484,7 @@ export function mutateCaretakingGoalLink(
   },
 ): { goal: CaretakingGoalRow; definition: CaretakingGoalDefinitionFile; links: CaretakingGoalLinkRow[] } {
   if (!linkObjectTypeSet.has(input.object_type)) return fail(400, 'caretaking_goal_link_invalid', 'object_type');
-  const ref = String(input.object_ref ?? '').trim();
-  if (!ref || ref.length > 120) return fail(400, 'caretaking_goal_link_invalid', 'object_ref');
+  const ref = normalizeCaretakingObjectRef(input.object_type, input.object_ref);
   const source: CaretakingLinkSource = input.source && linkSourceSet.has(input.source) ? input.source : 'manual';
 
   const existing = getCaretakingGoal(store, repositoryId, goalId);
@@ -1476,8 +1495,12 @@ export function mutateCaretakingGoalLink(
   const currentDef = readGoalDefinitionPayload(store, existing.payload_path, existing.payload_sha256);
   const now = new Date().toISOString();
   const num = /^\d+$/.test(ref) ? Number(ref) : undefined;
-  const sameLink = (item: { object_type: string; object_ref?: string; object_number?: number }) =>
-    item.object_type === input.object_type && String(item.object_ref ?? item.object_number ?? '') === ref;
+  const sameLink = (item: { object_type: string; object_ref?: string; object_number?: number }) => {
+    if (item.object_type !== input.object_type) return false;
+    const itemCanonical = canonicalizeCaretakingObjectRef(item.object_type, item.object_ref, item.object_number)
+      ?? String(item.object_ref ?? item.object_number ?? '');
+    return itemCanonical === ref;
+  };
 
   let pinned = currentDef.pinned_links.filter(item => !sameLink(item));
   let excluded = currentDef.excluded_links.filter(item => !sameLink(item));

@@ -6,6 +6,15 @@ import { taskEndpoints, taskEndpointDescription } from '../tasks/endpoints.js';
 import { BOARD_CONFIG_LIMITS, BUILTIN_BOARD_TABS } from '../public-board/config.js';
 import { BOARD_EXTENSION_LIMITS } from '../public-board/extensions.js';
 import { BOARD_MANAGEMENT_QUERIES } from '../public-board/management.js';
+import {
+  CARETAKING_DIMENSION_KEYS,
+  CARETAKING_EVIDENCE_KINDS,
+  CARETAKING_GOAL_KINDS,
+  CARETAKING_GOAL_STATUSES,
+  CARETAKING_LINK_OBJECT_TYPES,
+  CARETAKING_LINK_SOURCES,
+} from '../caretaking/types.js';
+import { CARETAKING_MANAGEMENT_QUERIES } from '../caretaking/management.js';
 
 export { str, obj } from './catalog-base.js';
 const bool = { type: 'boolean' }, integer = { type: 'integer', minimum: 0 };
@@ -62,6 +71,17 @@ const boardBuiltinTabSchema = obj({
   id: { type: 'string', enum: ['overview', 'issues', 'prs', 'ci'] },
   enabled: bool,
 }, ['id', 'enabled']);
+const caretakingEvidenceSchema = obj({
+  kind: { type: 'string', enum: [...CARETAKING_EVIDENCE_KINDS] },
+  ref: { ...str, maxLength: 500 },
+  note: { ...str, maxLength: 1000 },
+}, ['kind', 'ref', 'note']);
+const caretakingPinnedLinkSchema = obj({
+  object_type: { type: 'string', enum: [...CARETAKING_LINK_OBJECT_TYPES] },
+  object_ref: { ...str, maxLength: 120 },
+  object_number: { type: 'integer', minimum: 1 },
+  relation_note: { type: 'string', maxLength: 500 },
+}, ['object_type']);
 const computerArgs = obj({
   cpus: nullableNum,
   memory_mb: nullableInt,
@@ -181,11 +201,72 @@ export const commands: Record<string, { capability: string; arguments: Json; des
     }, ['slug']),
     description: '删除项目公开看板扩展页签及其全部版本、运行记录、私有增量状态目录与线上公开数据（仅个人管理助手可用）。',
   },
+  'overview.goal_save': {
+    capability: 'tasks.write',
+    arguments: obj({
+      goal_id: { ...str, maxLength: 120 },
+      kind: { type: 'string', enum: [...CARETAKING_GOAL_KINDS] },
+      title: { ...str, maxLength: 240 },
+      description: { type: 'string', maxLength: 8000 },
+      criteria: { type: 'array', maxItems: 30, items: { ...str, maxLength: 500 } },
+      target_date: { anyOf: [{ ...str, maxLength: 16 }, { type: 'null' }] },
+      dimension_key: { anyOf: [{ type: 'string', enum: [...CARETAKING_DIMENSION_KEYS] }, { type: 'null' }] },
+      finding_fingerprint: { anyOf: [{ ...str, maxLength: 180 }, { type: 'null' }] },
+      source_run_id: { anyOf: [{ ...str, maxLength: 120 }, { type: 'null' }] },
+      source_evidence: { type: 'array', maxItems: 30, items: caretakingEvidenceSchema },
+      pinned_links: { type: 'array', maxItems: 50, items: caretakingPinnedLinkSchema },
+      expected_goal_revision: { type: 'integer', minimum: 1 },
+    }),
+    description: '在项目「仓库概览」中创建（省略 goal_id）或更新（传 goal_id）内部目标（Roadmap Milestone 或不足项改进目标），支持按 finding_fingerprint 幂等采纳与版本化不可变存储。传 goal_id 更新定义时仅接受 title / description / criteria / target_date / dimension_key / expected_goal_revision；kind、finding_fingerprint、source_run_id、source_evidence 与 pinned_links 仅用于新建目标，关联增删请使用 overview.goal_link。',
+  },
+  'overview.goal_link': {
+    capability: 'tasks.write',
+    arguments: obj({
+      goal_id: { ...str, maxLength: 120 },
+      action: { type: 'string', enum: ['link', 'pin', 'exclude', 'remove'] },
+      object_type: { type: 'string', enum: [...CARETAKING_LINK_OBJECT_TYPES] },
+      object_ref: { ...str, maxLength: 120 },
+      object_number: { type: 'integer', minimum: 1 },
+      source: { type: 'string', enum: [...CARETAKING_LINK_SOURCES] },
+      object_state: { anyOf: [{ type: 'string', maxLength: 32 }, { type: 'null' }] },
+      object_title: { anyOf: [{ type: 'string', maxLength: 300 }, { type: 'null' }] },
+      relation_note: { anyOf: [{ type: 'string', maxLength: 500 }, { type: 'null' }] },
+    }, ['goal_id', 'object_type']),
+    description: '为项目内部目标关联、钉选、排除或移除外部 Issue / PR / 任务引用（例如通过 github_write 创建或查重命中 Issue 后立即回链，天然幂等可重试）。',
+  },
+  'overview.goal_status': {
+    capability: 'tasks.write',
+    arguments: obj({
+      goal_id: { ...str, maxLength: 120 },
+      status: { type: 'string', enum: [...CARETAKING_GOAL_STATUSES] },
+    }, ['goal_id', 'status']),
+    description: '更新项目内部目标的状态（active / paused / achieved / archived），仅更新索引状态不改写目标定义文件。',
+  },
+  'overview.finding_state': {
+    capability: 'tasks.write',
+    arguments: obj({
+      fingerprint: { ...str, maxLength: 180 },
+      state: { type: 'string', enum: ['open', 'dismissed', 'snoozed'] },
+      snoozed_until: { anyOf: [{ ...str, maxLength: 40 }, { type: 'null' }] },
+      dismiss_reason: { anyOf: [{ type: 'string', maxLength: 1000 }, { type: 'null' }] },
+      primary_ref: { ...str, maxLength: 240 },
+      dimension_key: { type: 'string', enum: [...CARETAKING_DIMENSION_KEYS] },
+    }, ['fingerprint', 'state']),
+    description: '更新仓库健康评估不足项的处理状态（open / dismissed 忽略 / snoozed 暂缓至指定 ISO 时间）。',
+  },
+  'overview.evaluate_now': {
+    capability: 'tasks.write',
+    arguments: obj({
+      reason: { type: 'string', maxLength: 500 },
+      instruction: { type: 'string', maxLength: 4000 },
+    }),
+    description: '经统一分派链路立即触发一次只读仓库概览与日常看护评估（已有排队/运行中评估时自动去重复用）。',
+  },
   ...schedulingCommands,
 };
 export const schedulingQueries = ['list_schedules','list_subscriptions','list_occurrences','list_notification_deliveries','list_schedule_audit','list_schedule_destinations','preview_schedule','preview_subscription','list_schedule_migrations'];
-export const queries = ['list_projects','list_tasks','get_task','get_effective_config','list_skills','get_skill','list_skill_versions','get_usage','list_audit','get_capabilities','search_knowledge','read_knowledge','knowledge_versions','get_computer_defaults','get_environment','list_precompiled_images','list_project_secrets',...BOARD_MANAGEMENT_QUERIES, ...schedulingQueries] as const;
-export const querySchema = obj({ operation: { type:'string', enum: queries }, target: obj({ project_id: str, task_id: str }), arguments: obj({ offset: integer, limit: { type:'integer',minimum:1,maximum:100 }, section: { type:'string',enum:['detail','logs','runs','events','roles','source'] }, source: str, query: str, id:str, slug: { ...str, maxLength: BOARD_EXTENSION_LIMITS.slug_max_length }, environment: { ...str, maxLength: 64 }, revision:{type:'integer',minimum:1}, version:{type:'integer',minimum:1}, origin:{type:'string',enum:['builtin','repository','console']}, include_builtin:bool, include_content:bool, include_files:bool, baseline:str, plan: planSchema, subscription: subscriptionSchema, schedule_id: str }) }, ['operation','target','arguments']);
+export const queries = ['list_projects','list_tasks','get_task','get_effective_config','list_skills','get_skill','list_skill_versions','get_usage','list_audit','get_capabilities','search_knowledge','read_knowledge','knowledge_versions','get_computer_defaults','get_environment','list_precompiled_images','list_project_secrets',...BOARD_MANAGEMENT_QUERIES, ...CARETAKING_MANAGEMENT_QUERIES, ...schedulingQueries] as const;
+export const querySchema = obj({ operation: { type:'string', enum: queries }, target: obj({ project_id: str, task_id: str }), arguments: obj({ offset: integer, limit: { type:'integer',minimum:1,maximum:100 }, section: { type:'string',enum:['detail','logs','runs','events','roles','source'] }, source: str, query: str, id:str, goal_id: { ...str, maxLength: 120 }, run_id: { ...str, maxLength: 120 }, status: { type:'string', enum: [...CARETAKING_GOAL_STATUSES] }, kind: { type:'string', enum: [...CARETAKING_GOAL_KINDS] }, slug: { ...str, maxLength: BOARD_EXTENSION_LIMITS.slug_max_length }, environment: { ...str, maxLength: 64 }, revision:{type:'integer',minimum:1}, version:{type:'integer',minimum:1}, origin:{type:'string',enum:['builtin','repository','console']}, include_builtin:bool, include_content:bool, include_files:bool, baseline:str, plan: planSchema, subscription: subscriptionSchema, schedule_id: str }) }, ['operation','target','arguments']);
 export const commandSchema = obj({ operation: { type:'string',enum:Object.keys(commands) }, target: targetSchema, arguments: { type:'object' }, expected_revision: str,
   idempotency_key: { ...str,maxLength:240 }, source_conversation: { ...str,maxLength:240 }, source_message: { ...str,maxLength:240 } }, ['operation','target','arguments','expected_revision','idempotency_key','source_conversation','source_message']);
 

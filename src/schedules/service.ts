@@ -232,10 +232,11 @@ export class ScheduleService {
     localParts(this.clock(), plan.timezone); if (plan.cron) parseCron(plan.cron);
     if (plan.enabled && nextTime(plan, this.clock()) === null) fail(400, 'schedule_has_no_future_occurrence');
     if (plan.workflow === 'manager.check') {
-      if (Object.keys(plan.parameters).some(k => k !== 'instruction' && k !== 'file_issues')) fail(400, 'invalid_schedule_parameters');
+      if (Object.keys(plan.parameters).some(k => k !== 'instruction' && k !== 'file_issues' && k !== 'mode')) fail(400, 'invalid_schedule_parameters');
       const instruction = plan.parameters.instruction;
       if (instruction !== undefined && (typeof instruction !== 'string' || instruction.length > 4000)) fail(400, 'invalid_schedule_parameters');
       if (plan.parameters.file_issues !== undefined && typeof plan.parameters.file_issues !== 'boolean') fail(400, 'invalid_schedule_parameters');
+      if (plan.parameters.mode !== undefined && plan.parameters.mode !== 'default' && plan.parameters.mode !== 'overview_caretaking') fail(400, 'invalid_schedule_parameters');
     }
     const grant = this.grants(actor, plan, project, existing), tenant = this.store.get('SELECT tenant_id FROM identity_projects WHERE project_id=?', project)!.tenant_id;
     const execution = this.actor({ tenant_id: tenant, project_id: project, grant_snapshot: JSON.stringify(grant) }, plan);

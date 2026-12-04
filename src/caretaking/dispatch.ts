@@ -6,6 +6,7 @@ import {
   ensureRunForTask,
   getActiveCaretakingRun,
   getCaretakingRunByTask,
+  getCaretakingSettings,
   markCaretakingRunEnded,
 } from './storage.js';
 import type { CaretakingRunRow, CaretakingTriggerSource } from './types.js';
@@ -60,13 +61,17 @@ export function triggerCaretakingEvaluation(
     source?: Extract<CaretakingTriggerSource, 'manual' | 'assistant'>;
     actorId?: string | null;
     reason?: string | null;
+    instruction?: string | null;
     key?: string;
   } = {},
 ): TriggerCaretakingResult {
+  registerCaretakingDispatchHook();
   const repo = store.get('SELECT id, full_name FROM repositories WHERE id=?', repositoryId);
   if (!repo) return fail(404, 'repository_not_found');
   const policy = store.get('SELECT enabled FROM policies WHERE repository_id=?', repositoryId);
   if (!policy?.enabled) return fail(409, 'project_disabled');
+  const settings = getCaretakingSettings(store, repositoryId);
+  if (!settings.enabled) return fail(409, 'caretaking_disabled');
 
   const active = activeCaretakingTask(store, repositoryId);
   if (active) {
@@ -83,6 +88,7 @@ export function triggerCaretakingEvaluation(
   const taskKey = options.key?.trim() || `${triggerSource}:${randomId()}`;
   const eventKey = `${repositoryId}:${CARETAKING_MANUAL_EVENT_TYPE}:${taskKey}`;
   const reason = typeof options.reason === 'string' && options.reason.trim() ? options.reason.trim().slice(0, 500) : null;
+  const instruction = typeof options.instruction === 'string' && options.instruction.trim() ? options.instruction.trim().slice(0, 4000) : null;
   const summary = triggerSource === 'assistant' ? '管理助手发起仓库概览评估' : '手动发起仓库概览评估';
 
   recordEvent(store, {
@@ -120,6 +126,7 @@ export function triggerCaretakingEvaluation(
             trigger_source: triggerSource,
             created_by: options.actorId ?? null,
             ...(reason ? { reason } : {}),
+            ...(instruction ? { instruction } : {}),
           },
           summary,
         },
@@ -146,20 +153,30 @@ export function triggerCaretakingEvaluation(
   };
 }
 
-registerDispatchHook(CARETAKING_ADAPTER_ID, {
-  created(store, task, ref: any) {
-    const repositoryId = String(task.repository_id);
-    const triggerSource: CaretakingTriggerSource =
-      ref?.trigger_source === 'schedule' || ref?.trigger_source === 'assistant' ? ref.trigger_source : 'manual';
-    const createdBy = typeof ref?.created_by === 'string' && ref.created_by ? ref.created_by : null;
-    // Idempotent: reuses an existing project_caretaking_runs row if this task was deduplicated from an active run.
-    ensureRunForTask(store, repositoryId, String(task.id), {
-      triggerSource,
-      createdBy,
-      status: 'queued',
-    });
-  },
-  declined() {
-    // No pre-created run row exists when dispatch declines the event.
-  },
-});
+let dispatchHookRegistered = false;
+
+/**
+ * Registers the `caretaking.evaluate` dispatch hook idempotently without executing cross-module side effects
+ * during ESM module evaluation (avoiding initialization-order cycles with `dispatch/store` and `management/service`).
+ */
+export function registerCaretakingDispatchHook(): void {
+  if (dispatchHookRegistered) return;
+  dispatchHookRegistered = true;
+  registerDispatchHook(CARETAKING_ADAPTER_ID, {
+    created(store, task, ref: any) {
+      const repositoryId = String(task.repository_id);
+      const triggerSource: CaretakingTriggerSource =
+        ref?.trigger_source === 'schedule' || ref?.trigger_source === 'assistant' ? ref.trigger_source : 'manual';
+      const createdBy = typeof ref?.created_by === 'string' && ref.created_by ? ref.created_by : null;
+      // Idempotent: reuses an existing project_caretaking_runs row if this task was deduplicated from an active run.
+      ensureRunForTask(store, repositoryId, String(task.id), {
+        triggerSource,
+        createdBy,
+        status: 'queued',
+      });
+    },
+    declined() {
+      // No pre-created run row exists when dispatch declines the event.
+    },
+  });
+}

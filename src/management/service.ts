@@ -48,6 +48,13 @@ import { schedulingCommands } from '../schedules/schema.js';
 import { sameRepositoryName } from './repository-name.js';
 import type { PublicBoards } from '../public-board/service.js';
 import {
+  CARETAKING_MANAGEMENT_COMMAND_SET,
+  CARETAKING_MANAGEMENT_QUERY_SET,
+  CARETAKING_METADATA_COMMAND_SET,
+  executeCaretakingManagementCommand,
+  runCaretakingManagementQuery,
+} from '../caretaking/management.js';
+import {
   assertHumanBoardAdminActor,
   BOARD_MANAGEMENT_COMMAND_SET,
   BOARD_MANAGEMENT_QUERY_SET,
@@ -187,6 +194,7 @@ export class ManagementService {
       secrets:this.store.hasTable('project_secret_environments')?this.store.all('SELECT id,version FROM project_secret_environments WHERE repository_id=? ORDER BY id',target.project_id):[],
       board_settings:this.store.hasTable('public_board_settings')?this.store.get('SELECT revision FROM public_board_settings WHERE repository_id=?',target.project_id):null,
       board_extensions:this.store.hasTable('public_board_extensions')?this.store.all('SELECT slug,revision,active_version,latest_version FROM public_board_extensions WHERE repository_id=? ORDER BY slug',target.project_id):[],
+      caretaking_settings:this.store.hasTable('project_caretaking_settings')?this.store.get('SELECT revision,goals_revision FROM project_caretaking_settings WHERE repository_id=?',target.project_id):null,
       sources:this.store.get('SELECT sha,files FROM repository_rule_sources WHERE repository_id=?',target.project_id),
       models:this.store.all(`SELECT id,version,model_name,api_url,api_key FROM models WHERE repository_id=? OR (repository_id IS NULL AND (models.restricted=0 OR EXISTS
         (SELECT 1 FROM model_projects WHERE model_id=models.id AND repository_id=?))) ORDER BY id`,target.project_id,target.project_id)});
@@ -236,6 +244,7 @@ export class ManagementService {
       if(operation==='board.extension.run'&&!this.boards)fail(503,'board_service_unavailable');
       return;
     }
+    if(CARETAKING_METADATA_COMMAND_SET.has(operation))return;
     if(environmentOperations.has(operation)){
       if(!this.computer)fail(503,'manager_not_configured');
       if(operation==='environment.configure')authorizeComputerSpec(this.user(actor),command.arguments);
@@ -336,6 +345,11 @@ export class ManagementService {
       assertHumanBoardAdminActor(this.store,actor);
       this.scope(actor,target.project_id,'config.write');
       return traceClean(runBoardManagementQuery(this.store,actor,this.user(actor),operation,target.project_id,args,this.revision({project_id:target.project_id})));
+    }
+    if(CARETAKING_MANAGEMENT_QUERY_SET.has(operation)){
+      if(!target.project_id||target.project_id==='platform')fail(400,'project_target_required');
+      this.scope(actor,target.project_id,'tasks.read');
+      return traceClean(runCaretakingManagementQuery(this.store,actor,operation,target.project_id,args,this.revision({project_id:target.project_id})));
     }
     if(operation==='search_knowledge'){if(!target.project_id)fail(400,'project_target_required');if(!this.knowledgeSearch)fail(409,'knowledge_not_registered');return this.knowledgeSearch!(actor,target.project_id,args.query??'',offset,limit);}
     if(['read_knowledge','knowledge_versions'].includes(operation)){if(!target.project_id||typeof args.id!=='string')fail(400,'knowledge_target_required');if(!this.knowledgeRead)fail(409,'knowledge_not_registered');return this.knowledgeRead!(actor,target.project_id,args.id,args.revision,operation==='knowledge_versions',args.baseline);}
@@ -488,6 +502,22 @@ export class ManagementService {
             command.target.project_id,
             needsRaw?rawCommand!.arguments:command.arguments,
             this.boards,
+          );
+          this.finish(id,'succeeded',repoRedactor.clean(result) as Json);
+        }catch(error){
+          this.finish(id,'failed',repoRedactor.clean({error:error instanceof HttpError||error instanceof TaskError?error.code:'management_tool_failed',http_status:error instanceof HttpError?error.status:503,...(error instanceof HttpError&&error.field?{field:error.field}:{}),...(error instanceof HttpError&&error.detail?{detail:error.detail}:{})}) as Json);
+        }
+      }else if(CARETAKING_MANAGEMENT_COMMAND_SET.has(command.operation)){
+        this.expectRevision(command.target,command.expected_revision);
+        this.store.run("UPDATE management_commands SET state='executing',updated_at=? WHERE id=?",now(),id);
+        const repoRedactor=configuredRedactor(this.store,command.target.project_id);
+        try{
+          const result=executeCaretakingManagementCommand(
+            this.store,
+            actor,
+            command.operation,
+            command.target.project_id,
+            command.arguments,
           );
           this.finish(id,'succeeded',repoRedactor.clean(result) as Json);
         }catch(error){
